@@ -108,7 +108,9 @@ function doPost(e) {
                         .map(h => String(h).trim().toLowerCase());
       sheet.appendRow(head.map(h => {
         const key = Object.keys(values).find(k => h.indexOf(k) === 0);
-        return key ? values[key] : '';
+        const value = key ? values[key] : '';
+        // Sheets interprets formula prefixes on append. Keep submitted text literal.
+        return typeof value === 'string' && /^[=+']/.test(value) ? "'" + value : value;
       }));
     } finally {
       lock.releaseLock();
@@ -145,6 +147,7 @@ function rowsToListings(rows, now) {
     consent: col('consent'), website: col('website'), keep: col('keep my listing'), approved: col('approved')
   };
   const t = (r, k) => (c[k] >= 0 ? String(r[c[k]] == null ? '' : r[c[k]]).trim() : '');
+  const today = ymd_(now);
 
   const out = [];
   for (let i = 1; i < rows.length; i++) {
@@ -152,9 +155,12 @@ function rowsToListings(rows, now) {
     if (t(r, 'approved').toLowerCase() !== 'yes' || !t(r, 'title')) continue;
 
     const raw = c.time >= 0 ? r[c.time] : '';
-    const created = raw instanceof Date ? raw : (isNaN(new Date(raw)) ? now : new Date(raw));
-    const months = parseInt(t(r, 'keep'), 10) || 3;
-    const expiry = new Date(created.getFullYear(), created.getMonth() + months, created.getDate());
+    const created = raw ? new Date(raw) : null;
+    const dateCreated = created && !isNaN(created) ? ymd_(created) : '';
+    const duration = parseInt(t(r, 'keep'), 10);
+    const months = [1, 3, 6].includes(duration) ? duration : 3;
+    const expiryDate = dateCreated ? addMonths_(dateCreated, months) : '';
+    if (expiryDate && expiryDate < today) continue;
     const consent = ['yes', 'true'].indexOf(t(r, 'consent').toLowerCase()) >= 0
                     || t(r, 'consent').toLowerCase().indexOf('i agree') === 0;
 
@@ -170,8 +176,8 @@ function rowsToListings(rows, now) {
       whatsapp: consent ? t(r, 'whatsapp') : '',
       contactConsent: consent,
       website: cleanUrl_(t(r, 'website')),
-      dateCreated: ymd_(created),
-      expiryDate: ymd_(expiry),
+      dateCreated: dateCreated,
+      expiryDate: expiryDate,
       status: 'active'
     });
   }
@@ -179,6 +185,13 @@ function rowsToListings(rows, now) {
 }
 
 /* ---------- helpers ---------- */
+/** Add calendar months, capping the day at the end of the target month. */
+function addMonths_(date, months) {
+  const [year, month, day] = date.split('-').map(Number);
+  const lastDay = new Date(Date.UTC(year, month + months, 0)).getUTCDate();
+  return new Date(Date.UTC(year, month - 1 + months, Math.min(day, lastDay))).toISOString().slice(0, 10);
+}
+
 /** Accept "mybiz.com", "www.x.in/page" or a full http(s) link; anything else becomes ''. */
 function cleanUrl_(v) {
   let s = String(v || '').trim().slice(0, 200);

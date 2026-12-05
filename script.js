@@ -22,8 +22,7 @@ const CONFIG = {
   //   Example: 'https://script.google.com/macros/s/AKfy.../exec'
   sheetApiUrl: 'https://script.google.com/macros/s/AKfycbw47xXVf7Hu7SCuWFbETd76EeMp8n-5fRSqw-5y_qxKGXASh9aMjy-QyH3eUOsvaFnj/exec',
 
-  // Used when sheetApiUrl is empty, or when the Sheet has no approved listings yet
-  // (this is where the sample/demo listings live).
+  // Backup used when the Sheet has no publishable listings or cannot be read.
   listingsUrl: 'listings.json',
 
   // Only used when sheetApiUrl is empty: an external form (e.g. a Google Form) to open
@@ -164,22 +163,24 @@ function parseDate(str) {
   if (!str || typeof str !== 'string') return null;
   const m = str.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (!m) return null;
-  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
-  return isNaN(d) ? null : d;
+  const year = Number(m[1]);
+  const month = Number(m[2]) - 1;
+  const day = Number(m[3]);
+  const d = new Date(year, month, day);
+  return d.getFullYear() === year && d.getMonth() === month && d.getDate() === day ? d : null;
 }
 
-/** A listing stays visible through the whole of its expiry date. */
+/** A listing stays visible through its expiry date in India. */
 function isExpired(listing, today = new Date()) {
-  const expiry = parseDate(listing.expiryDate);
-  if (!expiry) return false; // no expiry date = no automatic expiry
-  const endOfExpiryDay = new Date(expiry.getFullYear(), expiry.getMonth(), expiry.getDate() + 1);
-  return today >= endOfExpiryDay;
+  if (!parseDate(listing.expiryDate)) return false;
+  const endOfExpiryDay = new Date(`${listing.expiryDate.trim()}T23:59:59.999+05:30`);
+  return today > endOfExpiryDay;
 }
 
 /** Only active, unexpired, well-formed listings are shown. */
 function isPublishable(listing, today = new Date()) {
   if (!listing || typeof listing !== 'object') return false;
-  if (!TYPES[listing.type]) return false;
+  if (!Object.prototype.hasOwnProperty.call(TYPES, listing.type)) return false;
   if (!listing.title) return false;
   if (String(listing.status || '').toLowerCase() !== 'active') return false;
   if (listing.demo && !CONFIG.showDemoListings) return false;
@@ -214,14 +215,16 @@ async function fetchListings(url) {
   const res = await fetch(url, { cache: 'no-cache' });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const data = await res.json();
-  const list = Array.isArray(data) ? data : (data.listings || []);
-  return list.map(normalizeListing).filter(l => isPublishable(l));
+  const list = Array.isArray(data) ? data : data?.listings;
+  if (!Array.isArray(list)) throw new Error('Invalid listings response');
+  return list.filter(item => item && typeof item === 'object')
+    .map(normalizeListing).filter(listing => isPublishable(listing));
 }
 
 /**
  * 1. Google Sheet (if configured) — approved listings only.
- * 2. If the Sheet isn't set up, is unreachable, or has nothing approved yet,
- *    fall back to listings.json (sample listings), so the page never looks broken.
+ * 2. Use listings.json as a backup. If the live feed fails and the backup
+ *    is empty, show a load error so the outage isn't mistaken for an empty directory.
  */
 async function loadListings() {
   if (CONFIG.sheetApiUrl) {
@@ -230,6 +233,9 @@ async function loadListings() {
       if (fromSheet.length) return fromSheet;
     } catch (err) {
       console.warn('Google Sheet unavailable, using listings.json:', err);
+      const backup = await fetchListings(CONFIG.listingsUrl);
+      if (!backup.length) throw err;
+      return backup;
     }
   }
   return fetchListings(CONFIG.listingsUrl);
@@ -240,6 +246,7 @@ async function loadListings() {
    ---------------------------------------------------------- */
 const state = {
   all: [],
+  loadStatus: 'loading',
   tab: 'offer',
   category: 'all',
   query: '',
@@ -428,6 +435,16 @@ function emptyState(title, text, withReset, withAdd) {
 }
 
 function render() {
+  if (state.loadStatus === 'loading') return;
+  if (state.loadStatus === 'error') {
+    const message = location.protocol === 'file:'
+      ? 'Browsers block loading listings.json when the page is opened directly from a file. Run a local server (see README) or view the deployed site.'
+      : 'Please refresh the page in a moment. If this keeps happening, let an RCB admin know.';
+    els.results.textContent = '';
+    els.results.appendChild(emptyState('Listings could not be loaded', message));
+    return;
+  }
+
   const type = TYPES[state.tab];
 
   // Tab counts reflect the current search + category.
@@ -583,7 +600,7 @@ function hideDialog(d) {
 function openAddListing() {
   closeMenu();
   if (CONFIG.sheetApiUrl) {              // built-in form → Google Sheet
-    resetListingForm();
+    if (!els.formDone.hidden) resetListingForm();
     showDialog(els.formDialog);
     return;
   }
@@ -603,7 +620,14 @@ function setupListingForm() {
     CONFIG.categories.map(c => `<option>${c.replace(/&/g, '&amp;')}</option>`).join('');
 
   const wa = $('#f-whatsapp');
-  wa.addEventListener('input', () => { $('#consent-wrap').hidden = !wa.value.trim(); });
+  wa.addEventListener('input', () => {
+    const empty = !wa.value.trim();
+    $('#consent-wrap').hidden = empty;
+    if (empty) {
+      els.form.elements.consent.checked = false;
+      els.form.elements.consent.removeAttribute('aria-invalid');
+    }
+  });
 
   els.form.addEventListener('submit', submitListing);
   els.form.addEventListener('input', e => e.target.removeAttribute('aria-invalid'));
@@ -643,6 +667,7 @@ function validateListingForm(data) {
     return "That website link doesn't look right. Try something like yourbusiness.com";
   }
   if (data.whatsapp && !data.consent) {
+    els.form.elements.consent.setAttribute('aria-invalid', 'true');
     return 'Tick the box to let members message you, or leave the WhatsApp number empty.';
   }
   return '';
@@ -650,6 +675,8 @@ function validateListingForm(data) {
 
 async function submitListing(e) {
   e.preventDefault();
+  if (els.formSubmit.disabled) return;
+
   const f = els.form.elements;
   const data = {
     type: f.type.value,
@@ -665,9 +692,7 @@ async function submitListing(e) {
     keep: f.keep.value,
     website: f.website.value          // spam trap (hidden field; real people leave it empty)
   };
-  if (data.whatsapp && data.consent) data.whatsapp = normalizePhone(data.whatsapp);
-  if (data.link) data.link = normalizeUrl(data.link) || data.link;
-
+  els.form.querySelectorAll('[aria-invalid]').forEach(field => field.removeAttribute('aria-invalid'));
   const problem = validateListingForm(data);
   els.formError.textContent = problem;
   if (problem) {
@@ -675,6 +700,9 @@ async function submitListing(e) {
     if (bad) bad.focus();
     return;
   }
+
+  if (data.whatsapp) data.whatsapp = normalizePhone(data.whatsapp);
+  if (data.link) data.link = normalizeUrl(data.link);
 
   els.formSubmit.disabled = true;
   els.formSubmit.textContent = 'Sending…';
@@ -689,6 +717,7 @@ async function submitListing(e) {
     if (!out.ok) throw new Error(out.error || 'Not saved');
     els.form.hidden = true;
     els.formDone.hidden = false;
+    if (els.formDialog.open) els.formDone.querySelector('button').focus();
   } catch (err) {
     console.error('Listing not sent:', err);
     els.formError.textContent = (err && err.message && err.message !== 'Failed to fetch' && err.message !== 'Not saved')
@@ -864,20 +893,14 @@ async function init() {
 
   try {
     state.all = await loadListings();
-    renderSuggestions();
-    applyHash({ scroll: !!location.hash });
-    render();
+    state.loadStatus = 'ready';
   } catch (err) {
     console.error('Could not load listings:', err);
-    const local = location.protocol === 'file:';
-    els.results.innerHTML = '';
-    els.results.appendChild(emptyState(
-      'Listings could not be loaded',
-      local
-        ? 'Browsers block loading listings.json when the page is opened directly from a file. Run a local server (see README) or view the deployed site.'
-        : 'Please refresh the page in a moment. If this keeps happening, let an RCB admin know.'
-    ));
+    state.loadStatus = 'error';
   }
+  renderSuggestions();
+  applyHash({ scroll: !!location.hash });
+  render();
 }
 
 document.addEventListener('DOMContentLoaded', init);

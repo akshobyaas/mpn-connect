@@ -27,7 +27,7 @@ The website shows it (within about a minute)
 - **Members** add listings themselves from the website.
 - **Admins** only use the Google Sheet. They don't need a GitHub login or any JSON.
 - Only rows marked **Yes** ever reach the website.
-- A WhatsApp number is only saved if the member ticks the consent box, and it's never shown as text on the site.
+- A WhatsApp number is only saved with the member's consent. It is included in the public Connect link for their listing.
 - Members can also add a website or social page (optional). Cards then show a **Website** button next to **Connect**. Only normal `http(s)` links are accepted.
 
 ---
@@ -67,22 +67,21 @@ Save it and push to GitHub (see "Publishing changes" below). That's it.
 | **Fix a typo** | Edit the cell directly |
 | **Extend** a listing | Change *Keep my listing for* (1 / 3 / 6 months, counted from the Timestamp) |
 | **Delete** for good | Right-click the row → *Delete row* |
-| **Add someone yourself** | Fill in the form on the website for them, or type a new row in the Sheet |
+| **Add someone yourself** | Fill in the form on the website for them, or type a new row in the Sheet with a Timestamp |
 
 Tips:
 - Add other admins with the Sheet's **Share** button. They don't need anything else.
 - Changes show on the website within about **1 minute**.
-- Expired listings hide themselves automatically.
+- Listings stay visible through their expiry date in India. If the same day falls outside the expiry month, the listing expires on the last day of that month.
 - On your phone, the **Google Sheets app** works fine for approving.
 
 ---
 
 ## Publishing changes to the website code
 
-You only need this when you change the site's code or design, not for listings.
+Run these commands from the project folder after changing the site's code or design.
 
 ```powershell
-cd $HOME\Desktop\django
 git add .
 git commit -m "Update site"
 git push
